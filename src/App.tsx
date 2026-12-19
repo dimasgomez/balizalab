@@ -1,10 +1,11 @@
+// Comentário. Rezo para que funcione
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Moon, Sun } from 'lucide-react';
 import { ControlDeck, DeckTab } from './components/ControlDeck';
 import { DrivingControls } from './components/DrivingControls';
 import { GeometryGuide } from './components/GeometryGuide';
 import { MythsSection } from './components/MythsSection';
-import { ParkingCanvas } from './components/ParkingCanvas';
+import { ParkingCanvas, ThemeMode } from './components/ParkingCanvas';
 import {
   DEFAULT_VEHICLE,
   clamp,
@@ -62,11 +63,34 @@ function sampleFromCar(car: CarState): TrailSample {
   };
 }
 
+const THEME_STORAGE_KEY = 'baliza-lab-theme';
+
+function getInitialTheme(): ThemeMode {
+  if (typeof window === 'undefined') return 'light';
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // Ignore storage access errors in restricted iframes
+  }
+  return 'light';
+}
+
 export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [config, setConfig] = useState<SimConfig>(INITIAL_CONFIG);
   const [overlays, setOverlays] = useState<OverlayToggles>(INITIAL_OVERLAYS);
   const [deckTab, setDeckTab] = useState<DeckTab>('params');
   const [selectedTechnique, setSelectedTechnique] = useState<TechniqueId>('s-curve');
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [theme]);
 
   const [car, setCar] = useState<CarState>(() => createInitialCarState(INITIAL_CONFIG));
   const [trail, setTrail] = useState<TrailSample[]>(() => [
@@ -94,6 +118,7 @@ export default function App() {
   });
   const trailRef = useRef<TrailSample[]>(trail);
   const stepRemainingSecRef = useRef<number>(0);
+  const mouseDraggingRef = useRef<boolean>(false);
 
   configRef.current = config;
   autoRunningRef.current = isAutoRunning;
@@ -159,6 +184,66 @@ export default function App() {
     const rad = degToRad(clamp(deg, -maxDeg, maxDeg));
     carRef.current = { ...carRef.current, targetSteerRad: rad };
     setCar(carRef.current);
+  }, []);
+
+  const handleSteerDeltaDeg = useCallback((deltaDeg: number) => {
+    if (autoRunningRef.current) {
+      setIsAutoRunning(false);
+    }
+    const maxDeg = configRef.current.maxSteerDeg;
+    const currentDeg = radToDeg(carRef.current.targetSteerRad);
+    const nextRad = degToRad(clamp(currentDeg + deltaDeg, -maxDeg, maxDeg));
+    carRef.current = { ...carRef.current, targetSteerRad: nextRad };
+    setCar(carRef.current);
+  }, []);
+
+  const handleMouseDragMove = useCallback((distanceMeters: number) => {
+    mouseDraggingRef.current = true;
+    if (autoRunningRef.current) {
+      setIsAutoRunning(false);
+    }
+    const cfg = configRef.current;
+    const totalDist = clamp(distanceMeters, -1.2, 1.2);
+    const steps = Math.max(1, Math.ceil(Math.abs(totalDist) / 0.04));
+    const stepDist = totalDist / steps;
+    const virtualDt = 0.02;
+    const virtualVel = stepDist / virtualDt;
+
+    let cur = carRef.current;
+    for (let i = 0; i < steps; i++) {
+      cur = stepKinematics(
+        {
+          ...cur,
+          velocity: virtualVel,
+          gear: totalDist < 0 ? 'R' : 'D',
+        },
+        virtualDt,
+        DEFAULT_VEHICLE,
+        cfg.maxSteerDeg,
+        degToRad(260)
+      );
+      cur.x = clamp(cur.x, -4.5, cfg.spotLength + 5.0);
+      cur.y = clamp(cur.y, 0.25, 5.6);
+    }
+    // Keep velocity zero after direct displacement so the car stays where placed
+    cur = { ...cur, velocity: 0 };
+    carRef.current = cur;
+    setCar(cur);
+
+    const lastSample = trailRef.current[trailRef.current.length - 1];
+    if (!lastSample || Math.hypot(cur.x - lastSample.x, cur.y - lastSample.y) >= 0.08) {
+      const nextTrail = [...trailRef.current, sampleFromCar(cur)];
+      if (nextTrail.length > 500) nextTrail.shift();
+      trailRef.current = nextTrail;
+      setTrail(nextTrail);
+    }
+  }, []);
+
+  const handleMouseDragEnd = useCallback(() => {
+    mouseDraggingRef.current = false;
+    const cur = { ...carRef.current, velocity: 0, gear: 'N' as const };
+    carRef.current = cur;
+    setCar(cur);
   }, []);
 
   const handleManualThrottleChange = useCallback((dir: -1 | 0 | 1) => {
@@ -406,8 +491,15 @@ export default function App() {
         const nextVel =
           Math.abs(vDiff) <= maxDv ? desiredVel : cur.velocity + Math.sign(vDiff) * maxDv;
 
-        const nextGear: CarState['gear'] =
-          dir < 0 ? 'R' : dir > 0 ? 'D' : Math.abs(nextVel) < 0.02 ? 'N' : cur.gear;
+        const nextGear: CarState['gear'] = mouseDraggingRef.current
+          ? cur.gear
+          : dir < 0
+          ? 'R'
+          : dir > 0
+          ? 'D'
+          : Math.abs(nextVel) < 0.02
+          ? 'N'
+          : cur.gear;
 
         if (
           Math.abs(nextVel) > 1e-4 ||
@@ -425,7 +517,7 @@ export default function App() {
             rawDt,
             DEFAULT_VEHICLE,
             cfg.maxSteerDeg,
-            degToRad(140)
+            degToRad(220)
           );
 
           // Prevent driving completely off the street bounds
@@ -469,33 +561,33 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F6F7F9] text-slate-900">
+    <div className="min-h-screen flex flex-col bg-[#F6F7F9] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 transition-colors">
       {/* Strict 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 transition-colors">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
           <a
             href="#simulador"
-            className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0"
           >
             Baliza Lab
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
             <a
               href="#simulador"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Simulador
             </a>
             <a
               href="#mitos"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Mitos vs. Física
             </a>
             <a
               href="#geometria"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Geometria
             </a>
@@ -508,7 +600,7 @@ export default function App() {
                 setActiveBannerNote(null);
                 resetCar(undefined, undefined, false);
               }}
-              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Nova Manobra
             </button>
@@ -518,37 +610,73 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 space-y-10">
-        {/* Intro Strip — Concise, Purposeful, Zero Wall of Text */}
+        {/* Intro Strip + Theme Switcher */}
         <section id="simulador" className="space-y-4 scroll-mt-20">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <div className="space-y-1">
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50 [text-wrap:balance]">
                 Simulador cinemático de baliza
               </h1>
-              <p className="text-sm text-slate-600 max-w-2xl">
+              <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
                 Ajuste o tamanho da vaga e o ângulo de esterçamento para testar variações da baliza clássica, comparar trajetórias e visualizar os limites reais do carro.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
-              <span>Carro 4,10 × 1,74 m</span>
-              <span aria-hidden="true">·</span>
-              <span>Raio mínimo {turningRadius.toFixed(2).replace('.', ',')} m</span>
-              <span aria-hidden="true">·</span>
-              <span>L_min (1 tempo) {minSpot.toFixed(2).replace('.', ',')} m</span>
+            <div className="flex flex-wrap items-center gap-4 justify-between lg:justify-end">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                <span>Carro 4,10 × 1,74 m</span>
+                <span aria-hidden="true">·</span>
+                <span>Raio mínimo {turningRadius.toFixed(2).replace('.', ',')} m</span>
+                <span aria-hidden="true">·</span>
+                <span>L_min (1 tempo) {minSpot.toFixed(2).replace('.', ',')} m</span>
+              </div>
+
+              {/* Daytime / Nighttime Segmented Mode Switch */}
+              <div
+                role="group"
+                aria-label="Modo de aparência"
+                className="inline-flex items-center gap-1 p-1 bg-slate-200/80 dark:bg-slate-800/90 rounded-lg border border-slate-200/60 dark:border-slate-700/80 shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => setTheme('light')}
+                  aria-pressed={theme === 'light'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    theme === 'light'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  Diurno
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme('dark')}
+                  aria-pressed={theme === 'dark'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    theme === 'dark'
+                      ? 'bg-slate-950 text-sky-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  Noturno
+                </button>
+              </div>
             </div>
           </div>
 
           {activeBannerNote && (
-            <div className="flex items-center justify-between gap-3 bg-sky-50 border border-sky-200 rounded-lg px-4 py-2.5 text-xs text-sky-900">
+            <div className="flex items-center justify-between gap-3 bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800/70 rounded-lg px-4 py-2.5 text-xs text-sky-900 dark:text-sky-200">
               <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 text-sky-600 shrink-0" />
+                <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span className="font-medium">{activeBannerNote}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveBannerNote(null)}
-                className="text-sky-700 hover:text-sky-950 font-semibold whitespace-nowrap cursor-pointer"
+                className="text-sky-700 dark:text-sky-300 hover:text-sky-950 dark:hover:text-white font-semibold whitespace-nowrap cursor-pointer"
               >
                 Dispensar
               </button>
@@ -569,19 +697,25 @@ export default function App() {
                 ghostLabel={ghostLabel}
                 autoStatus={autoStatus}
                 isAutoRunning={isAutoRunning}
+                theme={theme}
+                onDragMove={handleMouseDragMove}
+                onDragEnd={handleMouseDragEnd}
+                onSteerDeltaDeg={handleSteerDeltaDeg}
               />
 
               {/* Compact 4-Column Quantitative Measurement Strip */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5">
-                  <div className="text-[11px] text-slate-500">Folga carro da frente</div>
+                <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 transition-colors">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Folga carro da frente
+                  </div>
                   <div
                     className={`mt-0.5 font-mono tabular-nums text-base font-semibold flex items-center gap-1.5 ${
                       clearance.frontCollision
-                        ? 'text-red-600'
+                        ? 'text-red-600 dark:text-red-400'
                         : clearance.frontCarDist < 0.22
-                        ? 'text-amber-700'
-                        : 'text-slate-900'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-slate-900 dark:text-slate-100'
                     }`}
                   >
                     {clearance.frontCollision && <AlertTriangle className="w-4 h-4 shrink-0" />}
@@ -593,15 +727,17 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5">
-                  <div className="text-[11px] text-slate-500">Folga carro de trás</div>
+                <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 transition-colors">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Folga carro de trás
+                  </div>
                   <div
                     className={`mt-0.5 font-mono tabular-nums text-base font-semibold flex items-center gap-1.5 ${
                       clearance.rearCollision
-                        ? 'text-red-600'
+                        ? 'text-red-600 dark:text-red-400'
                         : clearance.rearCarDist < 0.22
-                        ? 'text-amber-700'
-                        : 'text-slate-900'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-slate-900 dark:text-slate-100'
                     }`}
                   >
                     {clearance.rearCollision && <AlertTriangle className="w-4 h-4 shrink-0" />}
@@ -613,21 +749,25 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5">
-                  <div className="text-[11px] text-slate-500">Distância do meio-fio</div>
+                <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 transition-colors">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Distância do meio-fio
+                  </div>
                   <div
                     className={`mt-0.5 font-mono tabular-nums text-base font-semibold flex items-center gap-1.5 ${
                       clearance.curbCollision
-                        ? 'text-red-600'
+                        ? 'text-red-600 dark:text-red-400'
                         : clearance.curbBodyDist <= 0.30 && clearance.insideBay
-                        ? 'text-emerald-700'
-                        : 'text-slate-900'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-900 dark:text-slate-100'
                     }`}
                   >
                     {clearance.curbCollision && <AlertTriangle className="w-4 h-4 shrink-0" />}
-                    {!clearance.curbCollision && clearance.insideBay && clearance.curbBodyDist <= 0.30 && (
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    )}
+                    {!clearance.curbCollision &&
+                      clearance.insideBay &&
+                      clearance.curbBodyDist <= 0.30 && (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      )}
                     <span>
                       {clearance.curbCollision
                         ? 'Subiu'
@@ -636,11 +776,13 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5">
-                  <div className="text-[11px] text-slate-500">Ângulo / Esterço</div>
-                  <div className="mt-0.5 font-mono tabular-nums text-base font-semibold text-slate-900">
+                <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 transition-colors">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Ângulo / Esterço
+                  </div>
+                  <div className="mt-0.5 font-mono tabular-nums text-base font-semibold text-slate-900 dark:text-slate-100">
                     {clearance.angleErrorDeg.toFixed(1).replace('.', ',')}°
-                    <span className="text-xs font-normal text-slate-400 ml-1.5">
+                    <span className="text-xs font-normal text-slate-400 dark:text-slate-500 ml-1.5">
                       ({Math.abs(radToDeg(car.steerRad)).toFixed(0)}°)
                     </span>
                   </div>
@@ -691,8 +833,8 @@ export default function App() {
         <GeometryGuide config={config} />
       </main>
 
-      <footer className="border-t border-slate-200 bg-white mt-12">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] mt-12 transition-colors">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
           <span>Baliza Lab · Modelo cinemático de bicicleta Ackermann em escala real (metros)</span>
           <span>Dimensões base: Hatch 4,10 m · Entre-eixos 2,55 m · Sedã frontal 4,55 m</span>
         </div>
