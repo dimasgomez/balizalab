@@ -1,0 +1,6 @@
+{
+  "name": "Baliza Lab — Simulador Cinemático de Baliza",
+  "description": "Simulador interativo de baliza automotiva com física Ackermann realista para testar variações técnicas, ajustar tamanho da vaga e ângulo de esterçamento e superar mitos de direção.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
